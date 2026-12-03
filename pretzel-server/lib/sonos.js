@@ -1,8 +1,10 @@
 "use strict";
 
 // Sonos via the Wyat backend. Wyat owns the Sonos OAuth tokens (and refreshes
-// them), so the Pi never holds Sonos credentials: it calls Wyat's /sonos/*
-// routes, which let the home's public IP in as a Home guest (HOME_PUBLIC_IP).
+// them), so the Pi never holds Sonos credentials: it calls Wyat's /mcp/sonos/*
+// routes with a Wyat API key scoped to `home:write` (WYAT_HOME_KEY). Wyat used
+// to let the home IP in without a key, but behind Cloudflare it can no longer
+// tell the caller's IP apart from a forged one, so that path is closed.
 
 const express = require("express");
 
@@ -12,18 +14,31 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 /** Sonos household / group ids look like `Sonos_ab.cd` and `RINCON_…:123`. */
 const ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 
+const NO_KEY_MESSAGE =
+  "WYAT_HOME_KEY is not set on the Pi (a Wyat API key with Home write access)";
+
 function wyatApiBase(raw) {
   const v = typeof raw === "string" ? raw.trim().replace(/\/+$/, "") : "";
   return v !== "" ? v : DEFAULT_WYAT_API_URL;
 }
 
+function wyatKey(raw) {
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
 function errorMessage(status, data) {
+  // Wyat's key check answers {"error":"unauthorized"} / {"error":"forbidden",
+  // "missing_scope":…}; say which setting to fix instead.
+  if (status === 401 && (!data || data.error === "unauthorized" || !data.error)) {
+    return "Wyat rejected WYAT_HOME_KEY (wrong or revoked key)";
+  }
+  if (status === 403 && (!data || data.error === "forbidden" || !data.error)) {
+    const scope =
+      data && typeof data.missing_scope === "string" ? data.missing_scope : "home:write";
+    return `WYAT_HOME_KEY lacks ${scope} on Wyat`;
+  }
   if (data && typeof data.error === "string" && data.error !== "") {
     return data.error;
-  }
-  // The Home gate answers 401/403 with an empty body.
-  if (status === 401 || status === 403) {
-    return "Wyat refused the Pi (is the home IP in HOME_PUBLIC_IP on Wyat?)";
   }
   return `Wyat API ${status}`;
 }
@@ -36,23 +51,27 @@ class WyatError extends Error {
 }
 
 /**
- * Client for Wyat's /sonos/* routes. Every method resolves with data or
+ * Client for Wyat's /mcp/sonos/* routes. Every method resolves with data or
  * throws a WyatError whose `status` is safe to send back to the browser.
  */
 function createWyatSonos({
   baseUrl,
+  apiKey,
   fetchImpl = fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
 } = {}) {
-  const base = wyatApiBase(baseUrl);
+  const base = `${wyatApiBase(baseUrl)}/mcp`;
+  const key = wyatKey(apiKey);
 
   async function call(path, { method = "GET", body } = {}) {
+    if (key === "") throw new WyatError(503, NO_KEY_MESSAGE);
     let r;
     try {
       r = await fetchImpl(`${base}${path}`, {
         method,
         headers: {
           Accept: "application/json",
+          Authorization: `Bearer ${key}`,
           ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -68,7 +87,7 @@ function createWyatSonos({
       data = {};
     }
     if (!r.ok) {
-      // Keep auth failures visible; anything else from Wyat is a bad gateway.
+      // Keep key problems visible; anything else from Wyat is a bad gateway.
       const status = r.status === 401 || r.status === 403 ? r.status : 502;
       throw new WyatError(status, errorMessage(r.status, data));
     }

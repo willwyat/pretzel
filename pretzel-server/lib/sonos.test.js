@@ -5,6 +5,8 @@ const assert = require("node:assert/strict");
 const express = require("express");
 const { wyatApiBase, createWyatSonos, createSonosRouter } = require("./sonos");
 
+const KEY = "wyat_0123456789abcdef";
+
 const GROUP = "RINCON_74CA606F3D4701400:1026241249";
 
 /** Fake fetch: routes are `"METHOD /path"` → [status, body]. Records calls. */
@@ -13,7 +15,7 @@ function fakeFetch(routes) {
   const impl = async (url, init) => {
     const path = new URL(url).pathname;
     const key = `${init.method} ${decodeURIComponent(path)}`;
-    calls.push({ key, url, body: init.body });
+    calls.push({ key, url, body: init.body, auth: init.headers.Authorization });
     const hit = routes[key];
     if (!hit) return new Response("{}", { status: 404 });
     if (hit instanceof Error) throw hit;
@@ -26,14 +28,15 @@ function fakeFetch(routes) {
   return { impl, calls };
 }
 
-async function withApp(routes, fn) {
+async function withApp(routes, fn, opts = {}) {
+  const apiKey = "apiKey" in opts ? opts.apiKey : KEY;
   const fake = fakeFetch(routes);
   const app = express();
   app.use(express.json());
   app.use(
     "/pretzel/sonos",
     createSonosRouter(
-      createWyatSonos({ baseUrl: "https://wyat.test/", fetchImpl: fake.impl }),
+      createWyatSonos({ baseUrl: "https://wyat.test/", apiKey, fetchImpl: fake.impl }),
     ),
   );
   const server = app.listen(0);
@@ -54,8 +57,8 @@ test("defaults the Wyat base URL and trims trailing slashes", () => {
 test("lists groups across households", async () => {
   await withApp(
     {
-      "GET /sonos/households": [200, { households: [{ id: "Sonos_a.b" }] }],
-      "GET /sonos/households/Sonos_a.b/groups": [
+      "GET /mcp/sonos/households": [200, { households: [{ id: "Sonos_a.b" }] }],
+      "GET /mcp/sonos/households/Sonos_a.b/groups": [
         200,
         {
           groups: [
@@ -77,7 +80,8 @@ test("lists groups across households", async () => {
           },
         ],
       });
-      assert.ok(calls.every((c) => c.url.startsWith("https://wyat.test/sonos/")));
+      assert.ok(calls.every((c) => c.url.startsWith("https://wyat.test/mcp/sonos/")));
+      assert.ok(calls.every((c) => c.auth === `Bearer ${KEY}`));
     },
   );
 });
@@ -85,18 +89,18 @@ test("lists groups across households", async () => {
 test("combines playback, metadata and volume into one status", async () => {
   await withApp(
     {
-      [`GET /sonos/groups/${GROUP}/playback`]: [
+      [`GET /mcp/sonos/groups/${GROUP}/playback`]: [
         200,
         { playbackState: "PLAYBACK_STATE_PLAYING" },
       ],
-      [`GET /sonos/groups/${GROUP}/playback/metadata`]: [
+      [`GET /mcp/sonos/groups/${GROUP}/playback/metadata`]: [
         200,
         {
           container: { name: "Morning" },
           currentItem: { track: { name: "Song", artist: { name: "Band" } } },
         },
       ],
-      [`GET /sonos/groups/${GROUP}/volume`]: [200, { volume: 23, muted: false }],
+      [`GET /mcp/sonos/groups/${GROUP}/volume`]: [200, { volume: 23, muted: false }],
     },
     async (base) => {
       const r = await fetch(`${base}/groups/${encodeURIComponent(GROUP)}`);
@@ -115,9 +119,9 @@ test("combines playback, metadata and volume into one status", async () => {
 test("status survives a metadata failure", async () => {
   await withApp(
     {
-      [`GET /sonos/groups/${GROUP}/playback`]: [200, { playbackState: "PLAYBACK_STATE_IDLE" }],
-      [`GET /sonos/groups/${GROUP}/playback/metadata`]: [502, { error: "nope" }],
-      [`GET /sonos/groups/${GROUP}/volume`]: [200, { volume: 5 }],
+      [`GET /mcp/sonos/groups/${GROUP}/playback`]: [200, { playbackState: "PLAYBACK_STATE_IDLE" }],
+      [`GET /mcp/sonos/groups/${GROUP}/playback/metadata`]: [502, { error: "nope" }],
+      [`GET /mcp/sonos/groups/${GROUP}/volume`]: [200, { volume: 5 }],
     },
     async (base) => {
       const body = await (await fetch(`${base}/groups/${GROUP}`)).json();
@@ -131,9 +135,9 @@ test("status survives a metadata failure", async () => {
 test("forwards play, pause and volume", async () => {
   await withApp(
     {
-      [`POST /sonos/groups/${GROUP}/playback/play`]: [200, { status: "ok" }],
-      [`POST /sonos/groups/${GROUP}/playback/pause`]: [200, { status: "ok" }],
-      [`POST /sonos/groups/${GROUP}/volume`]: [200, { status: "ok" }],
+      [`POST /mcp/sonos/groups/${GROUP}/playback/play`]: [200, { status: "ok" }],
+      [`POST /mcp/sonos/groups/${GROUP}/playback/pause`]: [200, { status: "ok" }],
+      [`POST /mcp/sonos/groups/${GROUP}/volume`]: [200, { status: "ok" }],
     },
     async (base, calls) => {
       const post = (path, body) =>
@@ -167,18 +171,46 @@ test("rejects bad volumes and ids without calling Wyat", async () => {
   });
 });
 
-test("explains Wyat refusing the Pi and passes Wyat errors through", async () => {
+test("without WYAT_HOME_KEY it says so and does not call Wyat", async () => {
+  for (const apiKey of [undefined, "", "  "]) {
+    await withApp(
+      {},
+      async (base, calls) => {
+        const r = await fetch(`${base}/groups`);
+        assert.equal(r.status, 503);
+        assert.match((await r.json()).error, /WYAT_HOME_KEY is not set/);
+        assert.equal(calls.length, 0);
+      },
+      { apiKey },
+    );
+  }
+});
+
+test("explains key problems and passes Wyat errors through", async () => {
   await withApp(
-    { "GET /sonos/households": [401, undefined] },
+    { "GET /mcp/sonos/households": [401, { error: "unauthorized" }] },
     async (base) => {
       const r = await fetch(`${base}/groups`);
       assert.equal(r.status, 401);
-      assert.match((await r.json()).error, /HOME_PUBLIC_IP/);
+      assert.match((await r.json()).error, /rejected WYAT_HOME_KEY/);
     },
   );
   await withApp(
     {
-      "GET /sonos/households": [
+      "GET /mcp/sonos/households": [
+        403,
+        { error: "forbidden", missing_scope: "home:read" },
+      ],
+    },
+    async (base) => {
+      const r = await fetch(`${base}/groups`);
+      assert.equal(r.status, 403);
+      assert.match((await r.json()).error, /WYAT_HOME_KEY lacks home:read/);
+    },
+  );
+  await withApp(
+    {
+      "GET /mcp/sonos/households": [
         401,
         { error: "No Sonos tokens found. Please authenticate first via /sonos/auth" },
       ],
@@ -189,7 +221,7 @@ test("explains Wyat refusing the Pi and passes Wyat errors through", async () =>
     },
   );
   await withApp(
-    { "GET /sonos/households": new TypeError("fetch failed") },
+    { "GET /mcp/sonos/households": new TypeError("fetch failed") },
     async (base) => {
       const r = await fetch(`${base}/groups`);
       assert.equal(r.status, 502);

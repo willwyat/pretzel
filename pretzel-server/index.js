@@ -479,7 +479,12 @@ app.put("/pretzel/tuya/switches/:id/state", async (req, res) => {
 // ── Sonos (through the Wyat backend, which holds the Sonos tokens) ──
 app.use(
   "/pretzel/sonos",
-  createSonosRouter(createWyatSonos({ baseUrl: process.env.WYAT_API_URL })),
+  createSonosRouter(
+    createWyatSonos({
+      baseUrl: process.env.WYAT_API_URL,
+      apiKey: process.env.WYAT_HOME_KEY,
+    }),
+  ),
 );
 
 /** Next sun event for the home header: today's sunrise, else today's sunset, else tomorrow's sunrise. */

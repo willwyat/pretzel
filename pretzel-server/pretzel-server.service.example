@@ -22,7 +22,7 @@ Restart=always
 RestartSec=5
 Environment=NODE_ENV=production
 # Optional: match repo root VERSION after deploy (see README).
-# Environment=PRETZEL_STACK_VERSION=2.4.2
+# Environment=PRETZEL_STACK_VERSION=2.5.0
 # Needed for the /settings page, /pretzel/admin/* and editing routines (no default:
 # without it those answer 503). Typed into the UI, which sends it as X-Pretzel-Settings-Passcode.
 # Environment=PRETZEL_SETTINGS_PASSCODE=change_me
@@ -45,8 +45,11 @@ Environment=NODE_ENV=production
 # Environment=TUYA_CLIENT_SECRET=your_access_secret
 # Environment=TUYA_API_BASE=https://openapi.tuyaus.com
 # Environment="TUYA_SWITCHES=your_device_id:Switch:Lounge:192.168.1.188"
-# Sonos goes through Wyat, which holds the Sonos tokens and lets the home IP in
-# (HOME_PUBLIC_IP on Wyat). Default https://api.wyat.ai.
+# Sonos goes through Wyat, which holds the Sonos tokens. WYAT_HOME_KEY is a Wyat
+# API key scoped to home:write (Wyat: Settings → API keys → Choose modules → Home:
+# Read & write); without it the Sonos panel answers 503. WYAT_API_URL defaults to
+# https://api.wyat.ai.
+# Environment=WYAT_HOME_KEY=wyat_your_key
 # Environment=WYAT_API_URL=https://api.wyat.ai
 
 [Install]
