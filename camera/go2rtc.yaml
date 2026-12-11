@@ -14,12 +14,13 @@ log:
   format: text # journald, no colour codes
 
 api:
-  # Localhost only. tailscale serve publishes it on the tailnet over HTTPS.
+  # Localhost only, and never published: pretzel-server's camera module
+  # (lib/camera.js) is the only client. It passes WebRTC offers for the two
+  # streams below and nothing else.
   listen: "127.0.0.1:1984"
-  # Viewing only: the player pages (/), WebRTC signalling (/api/ws for
-  # stream.html, /api/webrtc for WHEP) and a keyframe (/api/frame.mp4, used by
-  # scripts/camera-check.sh). No /api/config, /api/streams, /api/restart.
-  allow_paths: ["/", "/api/ws", "/api/webrtc", "/api/frame.mp4"]
+  # WebRTC offer/answer (WHEP) and a keyframe (scripts/camera-check.sh). No web
+  # UI, /api/config, /api/streams or /api/restart.
+  allow_paths: ["/api/webrtc", "/api/frame.mp4"]
 
 rtsp:
   listen: "" # no RTSP server; the rtsp:// source below still works

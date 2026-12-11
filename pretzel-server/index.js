@@ -38,6 +38,9 @@ const {
   createTuyaClientWithFallback,
 } = require("./lib/tuyaLocal");
 const { createWyatSonos, createSonosRouter } = require("./lib/sonos");
+const { createReolink } = require("./lib/reolink");
+const { createCamera } = require("./lib/camera");
+const { createCameraApp, parseLogins } = require("./lib/cameraRouter");
 const { WebSocketServer } = require("ws");
 
 const PORT =
@@ -1056,6 +1059,27 @@ app.use(
   }),
 );
 
+// Camera (Reolink E1 Pro): on when REOLINK_HOST is set (from /etc/pretzel/camera.env,
+// shared with go2rtc). Served on its own localhost-only port for `tailscale serve`,
+// never on PORT (open to the LAN). See camera/README.md.
+const envText = (name, fallback = "") => {
+  const v = process.env[name];
+  return typeof v === "string" && v.trim() !== "" ? v.trim() : fallback;
+};
+const CAMERA_PORT = Number(envText("CAMERA_PORT", "3002")) || 3002;
+const camera = envText("REOLINK_HOST")
+  ? createCamera({
+      reolink: createReolink({
+        host: envText("REOLINK_HOST"),
+        user: envText("REOLINK_USER", "admin"),
+        password: process.env.REOLINK_PASSWORD ?? "",
+        port: envText("REOLINK_HTTP_PORT") || undefined,
+      }),
+      go2rtcUrl: envText("GO2RTC_URL", "http://127.0.0.1:1984"),
+      speed: envText("CAMERA_PTZ_SPEED", "32"),
+    })
+  : null;
+
 // Daily chores upkeep (back up state, reload definitions) once a day after 06:00.
 let choresUpkeepDay = null;
 function choresUpkeep() {
@@ -1214,6 +1238,15 @@ const wsRoutes = new Map([
   const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Pretzel server listening on ${PORT}`);
   });
+  if (camera) {
+    const logins = parseLogins(process.env.CAMERA_TAILSCALE_LOGINS);
+    if (logins.size === 0) {
+      console.warn("CAMERA_TAILSCALE_LOGINS is not set: the camera answers 503 on the tailnet");
+    }
+    createCameraApp({ camera, allowedLogins: logins }).listen(CAMERA_PORT, "127.0.0.1", () => {
+      console.log(`Camera listening on 127.0.0.1:${CAMERA_PORT} (publish with tailscale serve)`);
+    });
+  }
   server.on("upgrade", (req, socket, head) => {
     const wss = wsRoutes.get((req.url || "").split("?")[0]);
     if (!wss) return socket.destroy();

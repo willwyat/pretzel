@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111">
+<title>Camera · Pretzel</title>
+<style>
+  :root { color-scheme: dark; --bg: #111; --card: #1c1c1c; --line: #2c2c2c; --text: #eee; --dim: #999; --accent: #f5a623; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, -apple-system, sans-serif;
+         padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  main { max-width: 900px; margin: 0 auto; padding: 12px; display: grid; gap: 12px; }
+  .video { position: relative; background: #000; border-radius: 12px; overflow: hidden; aspect-ratio: 16 / 9; }
+  video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .overlay { position: absolute; inset: auto 8px 8px 8px; display: flex; justify-content: space-between; gap: 8px;
+             font: 12px/1.3 ui-monospace, monospace; color: #ddd; text-shadow: 0 1px 2px #000; pointer-events: none; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button, input { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line);
+                  border-radius: 10px; padding: 10px 14px; }
+  button { cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; }
+  button:active, button.on { border-color: var(--accent); color: var(--accent); }
+  button:disabled { opacity: .5; }
+  .controls { display: grid; grid-template-columns: auto 1fr; gap: 16px; align-items: start; }
+  .pad { display: grid; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(3, 64px); gap: 6px; }
+  .pad button { padding: 0; font-size: 22px; }
+  .pad .stop { font-size: 14px; }
+  h2 { font-size: 13px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .05em; margin: 0 0 6px; }
+  .msg { color: var(--dim); font-size: 13px; min-height: 1.4em; }
+  .msg.err { color: #ff6b6b; }
+  input { width: 5.5em; }
+  input.name { width: 11em; }
+  @media (max-width: 560px) { .controls { grid-template-columns: 1fr; justify-items: center; } .side { width: 100%; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="video">
+    <video id="video" autoplay playsinline muted></video>
+    <div class="overlay"><span id="state">connecting…</span><span id="stats"></span></div>
+  </div>
+
+  <div class="row">
+    <button data-stream="sub" class="on">Sub</button>
+    <button data-stream="main">Main 4MP</button>
+    <button id="reconnect">Reconnect</button>
+    <a id="snap" href="snapshot" target="_blank"><button type="button">Snapshot</button></a>
+  </div>
+
+  <div class="controls">
+    <div class="pad" id="pad">
+      <button data-dir="up-left">↖</button><button data-dir="up">↑</button><button data-dir="up-right">↗</button>
+      <button data-dir="left">←</button><button class="stop" id="stop">Stop</button><button data-dir="right">→</button>
+      <button data-dir="down-left">↙</button><button data-dir="down">↓</button><button data-dir="down-right">↘</button>
+    </div>
+    <div class="side">
+      <h2>Presets</h2>
+      <div class="row" id="presets"><span class="msg">loading…</span></div>
+      <h2 style="margin-top:14px">Save current view</h2>
+      <form class="row" id="save">
+        <input type="number" min="0" max="63" placeholder="id" required id="saveId">
+        <input class="name" placeholder="name, e.g. Door" required maxlength="31" id="saveName">
+        <button>Save</button>
+      </form>
+      <p class="msg" id="msg"></p>
+    </div>
+  </div>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const video = $("video");
+let stream = "sub";
+let pc = null;
+let statsTimer = null;
+
+function say(text, isError = false) {
+  $("msg").textContent = text;
+  $("msg").className = isError ? "msg err" : "msg";
+}
+
+async function api(path, { method = "GET", body } = {}) {
+  const r = await fetch(path, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+
+// ---- Video: WHEP-style offer/answer through /camera/webrtc ----
+function waitForIce(peer, ms) {
+  if (peer.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => { peer.removeEventListener("icegatheringstatechange", check); resolve(); };
+    const check = () => { if (peer.iceGatheringState === "complete") done(); };
+    peer.addEventListener("icegatheringstatechange", check);
+    setTimeout(done, ms);
+  });
+}
+
+async function connect() {
+  if (pc) pc.close();
+  clearInterval(statsTimer);
+  const want = stream; // this attempt's stream, even if the toggle changes meanwhile
+  $("state").textContent = `connecting (${want})…`;
+  $("stats").textContent = "";
+  const peer = (pc = new RTCPeerConnection());
+  const stale = () => peer !== pc; // a newer connect() replaced this one
+  peer.addTransceiver("video", { direction: "recvonly" });
+  peer.ontrack = (e) => { video.srcObject = e.streams[0] || new MediaStream([e.track]); };
+  peer.onconnectionstatechange = () => {
+    if (stale()) return;
+    $("state").textContent = `${want} · ${peer.connectionState}`;
+    if (peer.connectionState === "failed") say("Video connection failed: Reconnect, or check Tailscale.", true);
+  };
+  try {
+    await peer.setLocalDescription(await peer.createOffer());
+    await waitForIce(peer, 2000); // go2rtc's WHEP is non-trickle: send every candidate at once
+    if (stale()) return;
+    const r = await fetch(`webrtc?stream=${want}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/sdp" },
+      body: peer.localDescription.sdp,
+    });
+    const text = await r.text();
+    if (stale()) return;
+    if (!r.ok) throw new Error(safeError(text) || `HTTP ${r.status}`);
+    await peer.setRemoteDescription({ type: "answer", sdp: text });
+    statsTimer = setInterval(() => showStats(peer), 1000);
+  } catch (e) {
+    if (stale()) return;
+    $("state").textContent = "no video";
+    say(`Video: ${e.message}`, true);
+  }
+}
+
+function safeError(text) {
+  try { return JSON.parse(text).error; } catch { return text.slice(0, 200); }
+}
+
+let lastFrames = null;
+async function showStats(peer) {
+  if (peer !== pc) return;
+  const stats = await peer.getStats();
+  let rtt = null, jitter = null, size = "", fps = null;
+  stats.forEach((s) => {
+    if (s.type === "candidate-pair" && s.nominated && s.currentRoundTripTime != null) rtt = s.currentRoundTripTime;
+    if (s.type === "inbound-rtp" && s.kind === "video") {
+      if (s.jitterBufferEmittedCount) jitter = s.jitterBufferDelay / s.jitterBufferEmittedCount;
+      if (s.frameWidth) size = `${s.frameWidth}×${s.frameHeight}`;
+      if (s.framesPerSecond != null) fps = s.framesPerSecond;
+      else if (lastFrames != null && s.framesDecoded != null) fps = s.framesDecoded - lastFrames;
+      lastFrames = s.framesDecoded ?? null;
+    }
+  });
+  const parts = [];
+  if (size) parts.push(size);
+  if (fps != null) parts.push(`${Math.round(fps)} fps`);
+  if (rtt != null) parts.push(`rtt ${Math.round(rtt * 1000)} ms`);
+  if (jitter != null) parts.push(`buffer ${Math.round(jitter * 1000)} ms`);
+  $("stats").textContent = parts.join(" · ");
+}
+
+document.querySelectorAll("[data-stream]").forEach((b) =>
+  b.addEventListener("click", () => {
+    stream = b.dataset.stream;
+    document.querySelectorAll("[data-stream]").forEach((x) => x.classList.toggle("on", x === b));
+    connect();
+  }),
+);
+$("reconnect").addEventListener("click", connect);
+
+// ---- Pan/tilt: hold to move. Nudges repeat every 250 ms; the Pi stops the
+// camera 400 ms after the last one, so letting go (or losing the link) stops it.
+let holding = null;
+function startHold(dir) {
+  stopHold(false);
+  const send = () => api("nudge", { method: "POST", body: { dir, ms: 400 } }).catch((e) => say(`Move: ${e.message}`, true));
+  send();
+  holding = setInterval(send, 250);
+}
+function stopHold(sendStop = true) {
+  if (!holding) return;
+  clearInterval(holding);
+  holding = null;
+  if (sendStop) api("stop", { method: "POST" }).catch(() => {});
+}
+document.querySelectorAll("[data-dir]").forEach((b) => {
+  b.addEventListener("pointerdown", (e) => { e.preventDefault(); b.setPointerCapture?.(e.pointerId); startHold(b.dataset.dir); });
+  for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(ev, () => stopHold());
+  b.addEventListener("contextmenu", (e) => e.preventDefault());
+});
+$("stop").addEventListener("click", () => { stopHold(false); api("stop", { method: "POST" }).catch((e) => say(e.message, true)); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) stopHold(); });
+
+const KEYS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" || !KEYS[e.key] || e.repeat) return;
+  e.preventDefault();
+  startHold(KEYS[e.key]);
+});
+document.addEventListener("keyup", (e) => { if (KEYS[e.key]) stopHold(); });
+
+// ---- Presets ----
+async function loadPresets() {
+  const box = $("presets");
+  try {
+    const { presets } = await api("presets");
+    box.replaceChildren();
+    if (!presets.length) {
+      box.innerHTML = '<span class="msg">None yet: point the camera, then save one below.</span>';
+      return;
+    }
+    for (const p of presets) {
+      const b = document.createElement("button");
+      b.textContent = p.name || `#${p.id}`;
+      b.title = `Preset ${p.id}`;
+      b.addEventListener("click", () =>
+        api(`presets/${p.id}/goto`, { method: "POST" }).then(() => say(`Going to ${b.textContent}`), (e) => say(e.message, true)),
+      );
+      box.append(b);
+    }
+  } catch (e) {
+    box.innerHTML = "";
+    say(`Presets: ${e.message}`, true);
+  }
+}
+$("save").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const saved = await api(`presets/${$("saveId").value}`, { method: "PUT", body: { name: $("saveName").value } });
+    say(`Saved preset ${saved.id} "${saved.name}"`);
+    $("save").reset();
+    loadPresets();
+  } catch (err) {
+    say(`Save: ${err.message}`, true);
+  }
+});
+
+connect();
+loadPresets();
+</script>
+</body>
+</html>

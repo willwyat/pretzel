@@ -2,9 +2,10 @@
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now go2rtc
 #
-# go2rtc relays the Reolink E1 Pro as WebRTC: API on 127.0.0.1:1984 (published
-# on the tailnet by `tailscale serve`), media on 8555 UDP/TCP. Config is
-# camera/go2rtc.yaml in the checkout; secrets in /etc/pretzel/camera.env.
+# go2rtc relays the Reolink E1 Pro as WebRTC: API on 127.0.0.1:1984 (used only
+# by pretzel-server's camera module, never published), media on 8555 UDP/TCP at
+# the Tailscale IP. Config is camera/go2rtc.yaml in the checkout; secrets in
+# /etc/pretzel/camera.env.
 # See camera/README.md.
 
 [Unit]
@@ -25,7 +26,7 @@ ExecStart=/usr/local/bin/go2rtc -config /home/pi/pretzel/camera/go2rtc.yaml
 Restart=always
 RestartSec=5
 # Optional: match repo root VERSION after deploy (see README).
-# Environment=PRETZEL_STACK_VERSION=2.5.0
+# Environment=PRETZEL_STACK_VERSION=2.6.0
 # go2rtc only needs the network: keep it away from the rest of the Pi.
 NoNewPrivileges=true
 ProtectSystem=strict

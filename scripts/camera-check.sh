@@ -12,9 +12,12 @@ trap 'rm -rf "$tmp"' EXIT
 
 echo "go2rtc"
 if systemctl is-active --quiet go2rtc 2>/dev/null; then ok "go2rtc.service is running"; else bad "go2rtc.service is not running (journalctl -u go2rtc -n 40)"; fi
-if [ "$(curl -s -o /dev/null -w '%{http_code}' "$API/stream.html")" = 200 ]; then ok "API answers on $API"; else bad "API does not answer on $API"; fi
-code="$(curl -s -o /dev/null -w '%{http_code}' "$API/api/config")"
-if [ "$code" = 404 ]; then ok "config API is locked (404)"; else bad "/api/config answered $code: check allow_paths in camera/go2rtc.yaml"; fi
+locked=1
+for path in /api/config /api/streams /stream.html; do
+  code="$(curl -s -o /dev/null -w '%{http_code}' "$API$path")"
+  [ "$code" = 404 ] || { locked=0; bad "$path answered $code: check allow_paths in camera/go2rtc.yaml"; }
+done
+[ "$locked" = 1 ] && ok "go2rtc API is locked down (config, streams and web UI are 404)"
 
 echo "Streams (a keyframe from each; the time includes waiting for the next one)"
 for src in e1pro_sub e1pro; do
@@ -29,6 +32,19 @@ for src in e1pro_sub e1pro; do
     bad "$src: no picture (HTTP $code). Check REOLINK_* in /etc/pretzel/camera.env and that RTSP is on in the camera"
   fi
 done
+
+echo "Camera API (pretzel-server)"
+CAM=http://127.0.0.1:${CAMERA_PORT:-3002}/camera/status
+code="$(curl -s -o /dev/null -w '%{http_code}' "$CAM")"
+case "$code" in
+  403) ok "listening on 127.0.0.1:${CAMERA_PORT:-3002} and refusing callers without an allowed Tailscale login" ;;
+  503) bad "listening, but CAMERA_TAILSCALE_LOGINS is empty in /etc/pretzel/camera.env" ;;
+  000) bad "not listening: is REOLINK_HOST set and EnvironmentFile=-/etc/pretzel/camera.env in pretzel-server.service?" ;;
+  *) bad "status answered $code" ;;
+esac
+if command -v ss >/dev/null && ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE '^(0\.0\.0\.0|\*|\[::\]):'"${CAMERA_PORT:-3002}"'$'; then
+  bad "port ${CAMERA_PORT:-3002} is open beyond localhost"
+fi
 
 echo "Wi-Fi"
 if command -v iw >/dev/null; then
@@ -52,11 +68,15 @@ if command -v tailscale >/dev/null; then
   ts_ip="$(tailscale ip -4 2>/dev/null | head -1)"
   if [ -n "$ts_ip" ]; then ok "Tailscale IP $ts_ip (must equal PRETZEL_TAILSCALE_IP)"; else bad "Tailscale is not up"; fi
   name="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null)"
-  if tailscale serve status 2>/dev/null | grep -q '127.0.0.1:1984'; then
-    ok "tailscale serve publishes go2rtc"
-    [ -n "$name" ] && info "watch: https://$name/stream.html?src=e1pro_sub&mode=webrtc"
+  serve="$(tailscale serve status 2>/dev/null)"
+  if grep -q "127.0.0.1:${CAMERA_PORT:-3002}" <<<"$serve"; then
+    ok "tailscale serve publishes the camera"
+    [ -n "$name" ] && info "open: https://$name/camera/"
   else
-    bad "tailscale serve is not set up: sudo tailscale serve --bg http://127.0.0.1:1984"
+    bad "tailscale serve is not set up: sudo tailscale serve --bg http://127.0.0.1:${CAMERA_PORT:-3002}"
+  fi
+  if grep -q "127.0.0.1:1984" <<<"$serve"; then
+    bad "tailscale serve still publishes go2rtc directly (phase 1): sudo tailscale serve reset, then serve 3002"
   fi
 else
   bad "tailscale not installed"
