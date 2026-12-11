@@ -1,0 +1,54 @@
+# go2rtc on the Pretzel Pi: the Reolink E1 Pro as low-latency WebRTC for
+# devices on the tailnet. go2rtc.service reads this file straight from the
+# checkout; the camera password and the Pi's Tailscale IP come from its
+# EnvironmentFile (/etc/pretzel/camera.env, see camera.env.example).
+# Runbook and security notes: camera/README.md.
+
+app:
+  # Only what viewing needs. Leaving out exec, echo, expr and ffmpeg matters:
+  # a viewer can ask go2rtc for a stream by source URL, and those sources run
+  # commands on the Pi.
+  modules: [api, ws, http, rtsp, webrtc, mp4]
+
+log:
+  format: text # journald, no colour codes
+
+api:
+  # Localhost only. tailscale serve publishes it on the tailnet over HTTPS.
+  listen: "127.0.0.1:1984"
+  # Viewing only: the player pages (/), WebRTC signalling (/api/ws for
+  # stream.html, /api/webrtc for WHEP) and a keyframe (/api/frame.mp4, used by
+  # scripts/camera-check.sh). No /api/config, /api/streams, /api/restart.
+  allow_paths: ["/", "/api/ws", "/api/webrtc", "/api/frame.mp4"]
+
+rtsp:
+  listen: "" # no RTSP server; the rtsp:// source below still works
+
+webrtc:
+  # Media goes over UDP 8555 (TCP 8555 as a fallback) on the Pi's Tailscale
+  # address only: not on the home Wi-Fi, no public STUN, so every viewer comes
+  # through the tailnet (directly, over WireGuard). go2rtc binds once at start,
+  # which is why go2rtc.service waits for tailscale0.
+  listen: "${PRETZEL_TAILSCALE_IP}:8555"
+  candidates:
+    - ${PRETZEL_TAILSCALE_IP}:8555
+  ice_servers: []
+  filters:
+    candidates: []
+
+streams:
+  # 4MP main stream, for detail.
+  e1pro:
+    - rtsp://${REOLINK_USER:admin}:${REOLINK_PASSWORD}@${REOLINK_HOST}:${REOLINK_RTSP_PORT:554}/h264Preview_01_main
+  # 640x360 sub stream: opens fast and uses little bandwidth. The default view.
+  e1pro_sub:
+    - rtsp://${REOLINK_USER:admin}:${REOLINK_PASSWORD}@${REOLINK_HOST}:${REOLINK_RTSP_PORT:554}/h264Preview_01_sub
+  # If the RTSP picture is glitchy, Reolink's HTTP-FLV often behaves better.
+  # Swap the source lines for these (needs HTTP on in the camera):
+  #   - http://${REOLINK_HOST}/flv?port=1935&app=bcs&stream=channel0_main.bcs&user=${REOLINK_USER:admin}&password=${REOLINK_PASSWORD}
+  #   - http://${REOLINK_HOST}/flv?port=1935&app=bcs&stream=channel0_sub.bcs&user=${REOLINK_USER:admin}&password=${REOLINK_PASSWORD}
+
+# Keep the sub stream connected so a viewer only waits for the next keyframe,
+# not for the camera's RTSP handshake. Nothing is recorded.
+preload:
+  e1pro_sub: "video"

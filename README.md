@@ -9,6 +9,7 @@ Node services and scripts that run on the **Pretzel** Pi: LG TV relay, Pi speake
 | Pi speaker / TTS / volume / weather / LIFX proxy / WiZ bulbs / Tuya switches / Sonos | [pretzel-server/](pretzel-server/) | Express (`/pretzel/*` incl. **`/pretzel/wiz/*`**, **`/pretzel/tuya/*`**, **`/pretzel/sonos/*`**, `/lifx/*`, operator **`/pretzel/admin/*`** on **3001**) | **3001** | [pretzel-server/pretzel-server.service.example](pretzel-server/pretzel-server.service.example) |
 | LG TV relay (HTTP + WebSocket to TV) | [tv-relay/](tv-relay/) | Express + `ws`; `GET /tv/status` adds `screenOn` via LG `getPowerState` when the main socket is up (standby can leave the socket open) | **3000** | [tv-relay/tv-relay.service.example](tv-relay/tv-relay.service.example) |
 | Guest LAN UI + reverse proxy | [remote-ui/](remote-ui/) | Vite + React → `dist/`; `/` home, **`/settings`** operator page, **`/chess`** two-player chess, **`/tetris`** two-player versus Tetris; `/tv` → 3000, `/pretzel` and `/lifx` → 3001; **PWA** (manifest + service worker after `npm run build`) | **8080** | [remote-ui/remote-ui.service.example](remote-ui/remote-ui.service.example) |
+| Camera relay (Reolink E1 Pro → WebRTC, tailnet only) | [camera/](camera/) | **go2rtc** (pinned binary, `scripts/install-go2rtc.sh`): API on `127.0.0.1:1984` published by `tailscale serve`, media on the Pi's Tailscale IP. Runbook: [camera/README.md](camera/README.md) | **1984** (local), **8555** (tailnet) | [camera/go2rtc.service.example](camera/go2rtc.service.example) |
 | Shell helpers | [scripts/](scripts/) | `speak.sh TEXT [INSTRUCTIONS]` → OpenAI speech; no instructions uses **tts-1**, non-empty instructions use **gpt-4o-mini-tts** (see `SPEAK_SCRIPT` in pretzel-server) | — | — |
 
 Ports for pretzel-server and tv-relay are set in their `index.js` files unless you add env-based configuration later.
@@ -124,6 +125,7 @@ curl -sS http://127.0.0.1:8080/lifx/scenes
 curl -sS http://127.0.0.1:8080/pretzel/wiz/lights
 curl -sS http://127.0.0.1:8080/pretzel/tuya/switches
 curl -sS http://127.0.0.1:8080/pretzel/sonos/groups
+./scripts/camera-check.sh   # camera relay (go2rtc, streams, Wi-Fi, Tailscale)
 ```
 
 If **8080** refuses connections: confirm `remote-ui` is running (`systemctl status remote-ui`), that you ran `npm run build` in `remote-ui` (so `dist/index.html` exists), and read logs: `journalctl -u remote-ui -n 40 --no-pager`. Foreground check: `sudo systemctl stop remote-ui` first if 8080 is busy, then `cd ~/pretzel/remote-ui && node server.cjs` (Ctrl+C to stop). If your unit still says `server.js`, update **ExecStart** to `node server.cjs` after pull.
